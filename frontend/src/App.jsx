@@ -1,725 +1,467 @@
-import { useEffect, useState } from 'react';
-import './App.css';
+import { useState, useEffect, useMemo } from 'react'
+import './App.css'
 
-const API = 'http://127.0.0.1:8000/api';
+const API = import.meta.env.VITE_API_URL || 'http://127.0.0.1:8000/api'
 
-function App() {
-  const [token, setToken] = useState(localStorage.getItem('token') || '');
-  const [user, setUser] = useState(JSON.parse(localStorage.getItem('user') || 'null'));
-  const [authMode, setAuthMode] = useState('login');
-  const [authForm, setAuthForm] = useState({ username: '', password: '', role: 'artist' });
-  const [showAuthModal, setShowAuthModal] = useState(false);
-
-  // Active Tab: 'gallery' | 'copy' | 'fraud' | 'arch'
-  const [activeTab, setActiveTab] = useState('gallery');
-
-  const [artworks, setArtworks] = useState([]);
-  const [searchQuery, setSearchQuery] = useState('');
-  const [searching, setSearching] = useState(false);
-  const [selectedArt, setSelectedArt] = useState(null);
-
-  // Copy Detection, AI Classification & Upload State
-  const [uploadForm, setUploadForm] = useState({
-    title: '',
-    description: '',
-    category: 'General',
-    image: null,
-  });
-  const [previewUrl, setPreviewUrl] = useState(null);
-  const [isDragging, setIsDragging] = useState(false);
-  const [uploading, setUploading] = useState(false);
-  const [uploadResult, setUploadResult] = useState(null);
-  const [predictingCategory, setPredictingCategory] = useState(false);
-  const [categoryPrediction, setCategoryPrediction] = useState(null);
-
-  // Fraud Alert State
-  const [fraudInput, setFraudInput] = useState({
-    account_age_days: 120,
-    orders_per_day: 0,
-    avg_price_bdt: 1800,
-    failed_payments: 0,
-    same_address_orders: 0,
-  });
-  const [fraudResult, setFraudResult] = useState(null);
-  const [toast, setToast] = useState('');
-
-  const headers = token ? { Authorization: `Token ${token}` } : {};
-
-  const showToast = (msg) => {
-    setToast(msg);
-    setTimeout(() => setToast(''), 4500);
-  };
-
-  const loadArtworks = async () => {
-    try {
-      const res = await fetch(`${API}/artworks/`, { headers });
-      if (res.ok) setArtworks(await res.json());
-    } catch {
-      showToast('Backend server is offline. Run Django server first.');
-    }
-  };
-
+function Modal({ onClose, className = '', children }) {
   useEffect(() => {
-    loadArtworks();
-  }, [token]);
-
-  const handleAuth = async (e) => {
-    e.preventDefault();
-    const endpoint = authMode === 'login' ? 'login' : 'register';
-    try {
-      const res = await fetch(`${API}/auth/${endpoint}/`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(authForm),
-      });
-      const data = await res.json();
-      if (res.ok) {
-        localStorage.setItem('token', data.token);
-        localStorage.setItem('user', JSON.stringify({ username: data.username, role: data.role }));
-        setToken(data.token);
-        setUser({ username: data.username, role: data.role });
-        setShowAuthModal(false);
-        showToast(`Welcome, ${data.username}! (${data.role})`);
-      } else {
-        const firstErr = Object.values(data).flat()[0];
-        showToast(typeof firstErr === 'string' ? firstErr : data.error || 'Authentication failed');
-      }
-    } catch {
-      showToast('Cannot connect to Django server at http://127.0.0.1:8000');
-    }
-  };
-
-  const logout = () => {
-    localStorage.clear();
-    setToken('');
-    setUser(null);
-    showToast('Logged out successfully.');
-  };
-
-  const predictArtworkCategory = async (file, defaultTitle) => {
-    setPredictingCategory(true);
-    setCategoryPrediction(null);
-    try {
-      const fd = new FormData();
-      fd.append('image', file);
-      const res = await fetch(`${API}/artworks/predict-category/`, {
-        method: 'POST',
-        headers,
-        body: fd,
-      });
-      const data = await res.json();
-      if (res.ok) {
-        setCategoryPrediction(data);
-        setUploadForm((prev) => ({
-          ...prev,
-          image: file,
-          title: prev.title || defaultTitle,
-          category: data.category,
-        }));
-      } else {
-        showToast(data.detail || 'AI prediction failed');
-      }
-    } catch {
-      showToast('Backend server unreachable for AI prediction');
-    } finally {
-      setPredictingCategory(false);
-    }
-  };
-
-  const handleFileSelect = (file) => {
-    if (!file) return;
-    const autoTitle = uploadForm.title || file.name.split('.')[0];
-    setUploadForm({
-      ...uploadForm,
-      image: file,
-      title: autoTitle,
-    });
-    setPreviewUrl(URL.createObjectURL(file));
-    setUploadResult(null);
-    predictArtworkCategory(file, autoTitle);
-  };
-
-  const handleUpload = async (e) => {
-    e.preventDefault();
-    if (!uploadForm.image) return;
-    setUploading(true);
-    const fd = new FormData();
-    fd.append('title', uploadForm.title);
-    fd.append('description', uploadForm.description);
-    fd.append('category', uploadForm.category);
-    fd.append('image', uploadForm.image);
-
-    const res = await fetch(`${API}/artworks/`, {
-      method: 'POST',
-      headers,
-      body: fd,
-    });
-    const data = await res.json();
-    setUploading(false);
-    if (res.ok) {
-      setUploadResult(data);
-      loadArtworks();
-    } else {
-      showToast(data.detail || 'Upload failed. Ensure you are logged in as an Artist.');
-    }
-  };
-
-  const triggerSearch = async (queryText) => {
-    setSearchQuery(queryText);
-    if (!queryText.trim()) {
-      loadArtworks();
-      return;
-    }
-    setSearching(true);
-    const res = await fetch(`${API}/artworks/search/?q=${encodeURIComponent(queryText)}`, { headers });
-    if (res.ok) setArtworks(await res.json());
-    setSearching(false);
-  };
-
-  const loadSampleFraud = (type) => {
-    setFraudResult(null);
-    if (type === 'safe') {
-      setFraudInput({ account_age_days: 120, orders_per_day: 0, avg_price_bdt: 1800, failed_payments: 0, same_address_orders: 0 });
-    } else {
-      setFraudInput({ account_age_days: 1, orders_per_day: 9, avg_price_bdt: 14000, failed_payments: 6, same_address_orders: 5 });
-    }
-  };
-
-  const checkFraud = async (e) => {
-    e.preventDefault();
-    const res = await fetch(`${API}/fraud/check/`, {
-      method: 'POST',
-      headers: { ...headers, 'Content-Type': 'application/json' },
-      body: JSON.stringify(fraudInput),
-    });
-    const data = await res.json();
-    if (res.ok) setFraudResult(data);
-    else showToast(data.error || 'Please login first to run Fraud Check.');
-  };
-
-  const flaggedCount = artworks.filter((a) => a.is_flagged).length;
+    const onKey = (e) => e.key === 'Escape' && onClose()
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [onClose])
 
   return (
-    <div className="app-shell">
-      <header className="navbar">
-        <div className="nav-container">
-          <div className="brand" onClick={() => setActiveTab('gallery')}>
-            <div className="logo-icon">✦</div>
-            <div>
-              <span className="brand-title">Art-Hub</span>
-              <span className="brand-sub">AI Marketplace</span>
-            </div>
+    <div className="overlay" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
+      <div className={`modal ${className}`} role="dialog" aria-modal="true">
+        <button className="close" onClick={onClose} aria-label="Close">
+          ×
+        </button>
+        {children}
+      </div>
+    </div>
+  )
+}
+
+function ArtDetectorModal() {
+  const [file, setFile] = useState(null)
+  const [preview, setPreview] = useState('')
+  const [busy, setBusy] = useState(false)
+  const [resData, setResData] = useState(null)
+  const [err, setErr] = useState('')
+
+  function pickFile(e) {
+    const f = e.target.files[0] || null
+    setFile(f)
+    setPreview(f ? URL.createObjectURL(f) : '')
+    setResData(null)
+    setErr('')
+  }
+
+  async function runCheck(e) {
+    e.preventDefault()
+    if (!file) return setErr('Please select an image first.')
+    setBusy(true)
+    setErr('')
+    try {
+      const form = new FormData()
+      form.append('image', file)
+      const res = await fetch(`${API}/artworks/check/`, { method: 'POST', body: form })
+      const json = await res.json()
+      if (!res.ok) setErr(json.error || 'Check failed')
+      else setResData(json)
+    } catch {
+      setErr('Cannot reach server.')
+    }
+    setBusy(false)
+  }
+
+  return (
+    <form className="form" onSubmit={runCheck}>
+      <h2>AI Art & Originality Detector</h2>
+      <p className="muted" style={{ margin: 0 }}>
+        Test any image to check if it is AI-generated or human-made without publishing it.
+      </p>
+      <input type="file" accept="image/*" onChange={pickFile} />
+      {preview && <img className="preview" src={preview} alt="Preview" />}
+      <button className="btn" type="submit" disabled={busy}>
+        {busy ? 'Analyzing with AI Models...' : 'Analyze Artwork'}
+      </button>
+      {err && <div className="notice error">{err}</div>}
+      {resData && (
+        <>
+          <div className={`notice ${resData.is_ai ? 'error' : 'ok'}`}>
+            <b>Result: {resData.authenticity_label}</b> (AI Probability: {resData.ai_confidence}%)
           </div>
+          <div className="notice warn">
+            <b>Detected Style:</b> {resData.predicted_category} ({resData.category_confidence}%) ·{' '}
+            <b>Gallery Similarity:</b> {resData.max_similarity}
+            {resData.similar_to ? ` (Matches "${resData.similar_to}")` : ' (Unique)'}
+          </div>
+          <p className="muted" style={{ margin: 0, fontSize: '0.88rem' }}>
+            Note: An AI detector is not a ground-truth &ldquo;real vs. fake&rdquo; judge; it provides a probability
+            estimate as an assistive signal rather than a final verdict. (AI ডিটেক্টর কোনো &ldquo;আসল বনাম নকল&rdquo;
+            সত্য জানার যন্ত্র নয়; এটি কেবল সম্ভাবনার স্কোর দেয়।)
+          </p>
+        </>
+      )}
+    </form>
+  )
+}
 
-          <nav className="tab-pills">
-            <button
-              className={`tab-btn ${activeTab === 'gallery' ? 'active' : ''}`}
-              onClick={() => setActiveTab('gallery')}
-            >
-              🎨 Gallery & Search
-            </button>
-            <button
-              className={`tab-btn ${activeTab === 'copy' ? 'active' : ''}`}
-              onClick={() => setActiveTab('copy')}
-            >
-              🛡️ Studio & Screening
-            </button>
-            <button
-              className={`tab-btn ${activeTab === 'fraud' ? 'active' : ''}`}
-              onClick={() => setActiveTab('fraud')}
-            >
-              🚨 Fraud Guard
-            </button>
-            <button
-              className={`tab-btn ${activeTab === 'arch' ? 'active' : ''}`}
-              onClick={() => setActiveTab('arch')}
-            >
-              ⚙️ AI Pipeline
-            </button>
-          </nav>
+function AuthForm({ onSuccess }) {
+  const [mode, setMode] = useState('login')
+  const [form, setForm] = useState({ username: '', password: '', role: 'buyer' })
+  const [message, setMessage] = useState('')
 
-          <div className="auth-area">
-            {user ? (
-              <div className="user-chip">
-                <span className="avatar">{user.username[0].toUpperCase()}</span>
-                <div className="user-meta">
-                  <strong>{user.username}</strong>
-                  <small>{user.role}</small>
-                </div>
-                <button className="btn-ghost" onClick={logout}>Logout</button>
-              </div>
-            ) : (
-              <button className="btn-primary" onClick={() => setShowAuthModal(true)}>
-                Login / Sign Up
+  function handleChange(e) {
+    setForm({ ...form, [e.target.name]: e.target.value })
+  }
+
+  async function handleSubmit(e) {
+    e.preventDefault()
+    setMessage('')
+    const url = mode === 'login' ? `${API}/auth/login/` : `${API}/auth/register/`
+    const body = mode === 'login' ? { username: form.username, password: form.password } : form
+    try {
+      const res = await fetch(url, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(body),
+      })
+      const data = await res.json()
+      if (!res.ok) {
+        setMessage(data.error || JSON.stringify(data))
+        return
+      }
+      onSuccess(data)
+    } catch {
+      setMessage('Cannot reach the server. Is Django running?')
+    }
+  }
+
+  return (
+    <form className="form" onSubmit={handleSubmit}>
+      <h2>{mode === 'login' ? 'Welcome back' : 'Create your account'}</h2>
+      <input name="username" placeholder="Username" value={form.username} onChange={handleChange} required />
+      <input name="password" type="password" placeholder="Password (min 6 characters)" value={form.password} onChange={handleChange} required />
+      {mode === 'register' && (
+        <select name="role" value={form.role} onChange={handleChange}>
+          <option value="buyer">I want to buy art</option>
+          <option value="artist">I am an artist</option>
+        </select>
+      )}
+      <button className="btn" type="submit">
+        {mode === 'login' ? 'Login' : 'Create account'}
+      </button>
+      <p className="link" onClick={() => setMode(mode === 'login' ? 'register' : 'login')}>
+        {mode === 'login' ? 'No account yet? Register' : 'Already have an account? Login'}
+      </p>
+      {message && <div className="notice error">{message}</div>}
+    </form>
+  )
+}
+
+function UploadForm({ user, onUploaded }) {
+  const [fields, setFields] = useState({ title: '', category: 'Painting', description: '' })
+  const [file, setFile] = useState(null)
+  const [preview, setPreview] = useState('')
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+  const [result, setResult] = useState(null)
+
+  function pickFile(e) {
+    const chosen = e.target.files[0] || null
+    setFile(chosen)
+    setPreview(chosen ? URL.createObjectURL(chosen) : '')
+  }
+
+  async function handleUpload(e) {
+    e.preventDefault()
+    setError('')
+    setResult(null)
+    if (!file) {
+      setError('Please choose an image first.')
+      return
+    }
+    const data = new FormData()
+    data.append('title', fields.title)
+    data.append('category', fields.category)
+    data.append('description', fields.description)
+    data.append('image', file)
+    setBusy(true)
+    try {
+      const res = await fetch(`${API}/artworks/`, {
+        method: 'POST',
+        headers: { Authorization: `Token ${user.token}` },
+        body: data,
+      })
+      const json = await res.json()
+      if (!res.ok) {
+        setError(json.detail || JSON.stringify(json))
+      } else {
+        setResult(json)
+        setFields({ title: '', category: 'Painting', description: '' })
+        setFile(null)
+        setPreview('')
+        onUploaded()
+      }
+    } catch {
+      setError('Upload failed. Is Django running?')
+    }
+    setBusy(false)
+  }
+
+  return (
+    <form className="form" onSubmit={handleUpload}>
+      <h2>Upload artwork</h2>
+      <input placeholder="Title" value={fields.title} onChange={(e) => setFields({ ...fields, title: e.target.value })} required />
+      <input placeholder="Category (e.g. Landscape)" value={fields.category} onChange={(e) => setFields({ ...fields, category: e.target.value })} />
+      <textarea rows="2" placeholder="Short description (optional)" value={fields.description} onChange={(e) => setFields({ ...fields, description: e.target.value })} />
+      <input type="file" accept="image/*" onChange={pickFile} />
+      {preview && <img className="preview" src={preview} alt="Selected artwork preview" />}
+      <button className="btn" type="submit" disabled={busy}>
+        {busy ? 'Scanning originality & AI check...' : 'Upload'}
+      </button>
+      {error && <div className="notice error">{error}</div>}
+      {result && result.is_flagged && (
+        <div className="notice warn">
+          <b>Possible copy detected.</b> This image is very similar
+          {result.similar_to_title ? ` to "${result.similar_to_title}"` : ' to an existing artwork'} (similarity{' '}
+          {Number(result.similarity_score).toFixed(2)}). It is held for admin review and is not public yet.
+        </div>
+      )}
+      {result && !result.is_flagged && (
+        <div className="notice ok">
+          Uploaded. Originality check passed
+          {result.similarity_score !== null
+            ? ` (closest existing artwork: ${Number(result.similarity_score).toFixed(2)})`
+            : ' (this is the first artwork)'}
+          .
+        </div>
+      )}
+      {result && result.is_ai_generated && (
+        <div className="notice error">
+          <b>AI-Generated Art Detected ({result.ai_confidence}%).</b> Art-Hub only allows human-created original artworks. Held for review.
+        </div>
+      )}
+      {result && result.is_ai_generated === false && (
+        <div className="notice ok">
+          <b>Authenticity Verified:</b> Human / Original Art (AI probability: {result.ai_confidence}%).
+        </div>
+      )}
+    </form>
+  )
+}
+
+function ArtDetail({ art }) {
+  return (
+    <>
+      <img className="detail-img" src={art.image} alt={art.title} />
+      <div className="detail-body">
+        <h2>{art.title}</h2>
+        <p className="muted">by {art.artist_name}</p>
+        {art.category && <span className="chip">{art.category}</span>}
+        {art.description && <p>{art.description}</p>}
+        {art.match_score !== undefined && (
+          <p className="muted">Search match: {art.match_score}</p>
+        )}
+        {art.is_ai_generated && (
+          <div className="notice error">
+            <b>AI-Generated Content ({art.ai_confidence}% confidence):</b> Flagged by AI Authenticity Detector.
+          </div>
+        )}
+        {art.is_ai_generated === false && (
+          <div className="notice ok">
+            <b>Verified Human Art</b> (AI probability: {art.ai_confidence ?? 0}%)
+          </div>
+        )}
+        {art.is_flagged && (
+          <div className="notice warn">
+            Under review: possible copy
+            {art.similar_to_title ? ` of "${art.similar_to_title}"` : ''} (similarity{' '}
+            {Number(art.similarity_score).toFixed(2)}). Only you and the admin can see this.
+          </div>
+        )}
+      </div>
+    </>
+  )
+}
+
+function App() {
+  const [user, setUser] = useState(() => {
+    const saved = localStorage.getItem('arthub_user')
+    return saved ? JSON.parse(saved) : null
+  })
+  const [artworks, setArtworks] = useState([])
+  const [results, setResults] = useState(null)
+  const [query, setQuery] = useState('')
+  const [searching, setSearching] = useState(false)
+  const [category, setCategory] = useState('All')
+  const [modal, setModal] = useState(null)
+  const [notice, setNotice] = useState('')
+
+  function authHeaders() {
+    return user ? { Authorization: `Token ${user.token}` } : {}
+  }
+
+  function loadArtworks() {
+    fetch(`${API}/artworks/`, { headers: authHeaders() })
+      .then((res) => res.json())
+      .then((data) => setArtworks(Array.isArray(data) ? data : []))
+      .catch(() => setNotice('Cannot reach the server. Is Django running?'))
+  }
+
+  useEffect(() => {
+    loadArtworks()
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [user])
+
+  const categories = useMemo(
+    () => ['All', ...new Set(artworks.map((a) => a.category).filter(Boolean))],
+    [artworks],
+  )
+
+  function handleAuth(data) {
+    localStorage.setItem('arthub_user', JSON.stringify(data))
+    setUser(data)
+    setModal(null)
+  }
+
+  function logout() {
+    localStorage.removeItem('arthub_user')
+    setUser(null)
+    setResults(null)
+  }
+
+  async function handleSearch(e) {
+    e.preventDefault()
+    if (!query.trim()) {
+      setResults(null)
+      return
+    }
+    setSearching(true)
+    setNotice('')
+    try {
+      const res = await fetch(`${API}/artworks/search/?q=${encodeURIComponent(query)}`, {
+        headers: authHeaders(),
+      })
+      const data = await res.json()
+      setResults(Array.isArray(data) ? data : [])
+      setCategory('All')
+    } catch {
+      setNotice('Search failed. Is Django running?')
+    }
+    setSearching(false)
+  }
+
+  function clearSearch() {
+    setQuery('')
+    setResults(null)
+  }
+
+  const canUpload = user && (user.role === 'artist' || user.role === 'admin')
+  const base = results !== null ? results : artworks
+  const shown = category === 'All' ? base : base.filter((a) => a.category === category)
+  const closeModal = () => setModal(null)
+
+  return (
+    <>
+      <header className="nav">
+        <button className="brand" onClick={clearSearch}>
+          Art<span>-Hub</span>
+        </button>
+
+        <form className="nav-search" onSubmit={handleSearch}>
+          <input
+            placeholder='Search by meaning, e.g. "a calm blue landscape"'
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+            aria-label="Search artworks"
+          />
+        </form>
+
+        <div className="nav-actions">
+          <button className="btn btn-ghost" onClick={() => setModal('detector')}>
+            AI Detector
+          </button>
+          {canUpload && (
+            <button className="btn btn-gold" onClick={() => setModal('upload')}>
+              Upload
+            </button>
+          )}
+          {user ? (
+            <>
+              <span className="pill">
+                {user.username} · {user.role}
+              </span>
+              <button className="btn btn-ghost" onClick={logout}>
+                Logout
               </button>
-            )}
-          </div>
+            </>
+          ) : (
+            <button className="btn" onClick={() => setModal('auth')}>
+              Login
+            </button>
+          )}
         </div>
       </header>
 
-      {toast && <div className="toast-banner">{toast}</div>}
+      <main className="wrap">
+        <section className="hero">
+          <h1>
+            Original art, <em>protected by AI</em>
+          </h1>
+          <p>
+            Find artwork by meaning, not just keywords. Every upload is checked against existing
+            artwork and verified for human authenticity.
+          </p>
+        </section>
 
-      <section className="hero-strip">
-        <div className="hero-inner">
-          <div>
-            <h1>Authentic Art Protected by Multi-Modal AI</h1>
-            <p>Auto-classify artwork medium with EfficientNet-B0, discover art by natural language, verify originality via CLIP embeddings, and block fraudulent orders.</p>
-          </div>
-          <div className="stats-cards">
-            <div className="stat-box">
-              <span className="stat-num">{artworks.length}</span>
-              <span className="stat-lbl">Indexed Artworks</span>
-            </div>
-            <div className="stat-box">
-              <span className="stat-num">91.2%</span>
-              <span className="stat-lbl">Classifier Accuracy</span>
-            </div>
-            <div className="stat-box">
-              <span className="stat-num">{flaggedCount}</span>
-              <span className="stat-lbl">Copies Flagged</span>
-            </div>
-          </div>
+        <div className="chips">
+          {categories.map((c) => (
+            <button key={c} className={`chip ${category === c ? 'active' : ''}`} onClick={() => setCategory(c)}>
+              {c}
+            </button>
+          ))}
+          {results !== null && (
+            <button className="chip chip-clear" onClick={clearSearch}>
+              Clear search ×
+            </button>
+          )}
         </div>
-      </section>
 
-      <main className="content-area">
-        {activeTab === 'gallery' && (
-          <div className="fade-in">
-            <div className="search-panel">
-              <form
-                className="search-form"
-                onSubmit={(e) => {
-                  e.preventDefault();
-                  triggerSearch(searchQuery);
-                }}
-              >
-                <span className="search-icon">🔍</span>
-                <input
-                  placeholder="Describe a scene, mood, or style (e.g., 'blue flowers in vase', 'stormy sea')..."
-                  value={searchQuery}
-                  onChange={(e) => setSearchQuery(e.target.value)}
-                />
-                {searchQuery && (
-                  <button
-                    type="button"
-                    className="btn-clear"
-                    onClick={() => triggerSearch('')}
-                  >
-                    ✕
-                  </button>
-                )}
-                <button type="submit" className="btn-primary">
-                  {searching ? 'Thinking...' : 'AI Search'}
-                </button>
-              </form>
+        {notice && <div className="notice error">{notice}</div>}
 
-              <div className="quick-chips">
-                <span>Try quick prompts:</span>
-                {['blue flowers', 'stormy ocean boat', 'woman in black dress', 'men playing cards'].map((chip) => (
-                  <button key={chip} type="button" className="chip-btn" onClick={() => triggerSearch(chip)}>
-                    {chip}
-                  </button>
-                ))}
-              </div>
-            </div>
+        <h2 className="section-title">
+          {searching ? 'Searching…' : results !== null ? `Search results (${shown.length})` : 'Artworks'}
+        </h2>
 
-            <div className="gallery-grid">
-              {artworks.map((art) => (
-                <div
-                  className={`art-card ${art.is_flagged ? 'flagged' : ''}`}
-                  key={art.id}
-                  onClick={() => setSelectedArt(art)}
-                >
-                  <div className="img-wrap">
-                    <img src={art.image} alt={art.title} />
-                    {art.match_score !== undefined && (
-                      <span className="float-badge match">
-                        {(art.match_score * 100).toFixed(0)}% Match
-                      </span>
-                    )}
-                    {art.is_flagged && (
-                      <span className="float-badge warn">⚠️ Copy Flagged</span>
-                    )}
-                  </div>
-                  <div className="art-body">
-                    <h3>{art.title}</h3>
-                    <p>by {art.artist_name} · {art.category}</p>
-                  </div>
-                </div>
-              ))}
-            </div>
-          </div>
+        {shown.length === 0 && (
+          <p className="empty">{results !== null ? 'Nothing matched your search.' : 'No artwork yet.'}</p>
         )}
 
-        {activeTab === 'copy' && (
-          <div className="fade-in">
-            <div className="section-intro">
-              <h2>AI Artwork Classification & Copy Screening Studio</h2>
-              <p>Upload an artwork to automatically classify its medium using EfficientNet-B0 and verify originality via CLIP 512-D embeddings.</p>
-            </div>
-
-            <div className="two-col">
-              <div className="panel-card">
-                <form onSubmit={handleUpload}>
-                  <div
-                    className={`drop-area ${isDragging ? 'dragging' : ''}`}
-                    onDragOver={(e) => {
-                      e.preventDefault();
-                      setIsDragging(true);
-                    }}
-                    onDragLeave={() => setIsDragging(false)}
-                    onDrop={(e) => {
-                      e.preventDefault();
-                      setIsDragging(false);
-                      handleFileSelect(e.dataTransfer.files[0]);
-                    }}
-                  >
-                    {previewUrl ? (
-                      <img src={previewUrl} alt="Preview" className="preview-thumb" />
-                    ) : (
-                      <>
-                        <div className="upload-emoji">🖼️</div>
-                        <p className="drop-main">Drag & drop artwork image here</p>
-                        <p className="drop-sub">Supports JPG, PNG • Auto-detects Category on Select</p>
-                      </>
-                    )}
-                    <label className="btn-secondary file-picker">
-                      {previewUrl ? 'Change Image' : 'Browse File'}
-                      <input type="file" accept="image/*" hidden onChange={(e) => handleFileSelect(e.target.files[0])} />
-                    </label>
-                  </div>
-
-                  <div className="input-pair">
-                    <input
-                      placeholder="Artwork Title"
-                      value={uploadForm.title}
-                      onChange={(e) => setUploadForm({ ...uploadForm, title: e.target.value })}
-                      required
-                    />
-                    <input
-                      placeholder={predictingCategory ? 'AI Detecting Category...' : 'Category (Auto-detected)'}
-                      value={uploadForm.category}
-                      onChange={(e) => setUploadForm({ ...uploadForm, category: e.target.value })}
-                    />
-                  </div>
-
-                  <div className="card-footer">
-                    <span className="hint-text">
-                      {predictingCategory
-                        ? '🤖 EfficientNet-B0 analyzing artwork style...'
-                        : user?.role === 'artist'
-                        ? `Ready as ${user.username}`
-                        : '⚠️ Login as an Artist to scan & publish'}
-                    </span>
-                    <button type="submit" className="btn-primary" disabled={uploading || user?.role !== 'artist'}>
-                      {uploading ? 'Scanning Vector Space...' : 'Scan & Upload'}
-                    </button>
-                  </div>
-                </form>
+        <div className="masonry">
+          {shown.map((a) => (
+            <button className="tile" key={a.id} onClick={() => setModal({ art: a })}>
+              {a.image && <img src={a.image} alt={a.title} loading="lazy" />}
+              <div className="tile-tags">
+                {a.is_ai_generated && <span className="tag ai-flag">AI {a.ai_confidence}%</span>}
+                {a.is_flagged && <span className="tag review">Under review</span>}
+                {a.match_score !== undefined && <span className="tag match">match {a.match_score}</span>}
               </div>
-
-              <div className="panel-card result-panel">
-                <h3>AI Diagnostic & Screening</h3>
-
-                {predictingCategory && (
-                  <div className="placeholder-box">
-                    🤖 Running EfficientNet-B0 inference to detect artwork medium...
-                  </div>
-                )}
-
-                {categoryPrediction && !predictingCategory && (
-                  <div className="result-view" style={{ marginBottom: '1.25rem' }}>
-                    <div className="alert-pill safe">
-                      ✨ AI DETECTED MEDIUM: {categoryPrediction.category.toUpperCase()} ({categoryPrediction.confidence}%)
-                    </div>
-                    <div className="reasons-card">
-                      <strong>Class Probability Breakdown (EfficientNet-B0):</strong>
-                      <div style={{ display: 'flex', flexWrap: 'wrap', gap: '8px', marginTop: '8px' }}>
-                        {Object.entries(categoryPrediction.scores)
-                          .sort((a, b) => b[1] - a[1])
-                          .map(([label, score]) => (
-                            <span
-                              key={label}
-                              className="chip-btn"
-                              style={{
-                                fontWeight: label.toLowerCase() === categoryPrediction.category.toLowerCase() ? '700' : '400',
-                              }}
-                            >
-                              {label.charAt(0).toUpperCase() + label.slice(1)}: {score}%
-                            </span>
-                          ))}
-                      </div>
-                    </div>
-                  </div>
-                )}
-
-                {!uploadResult && !categoryPrediction && !predictingCategory && (
-                  <div className="placeholder-box">
-                    Select an image on the left for instant <strong>AI Category Detection</strong>, then click <strong>Scan & Upload</strong> for originality verification.
-                  </div>
-                )}
-
-                {uploadResult && (
-                  <div className="result-view">
-                    <div className={`alert-pill ${uploadResult.is_flagged ? 'danger' : 'safe'}`}>
-                      {uploadResult.is_flagged ? '⚠️ DUPLICATE / COPY DETECTED' : '✅ VERIFIED ORIGINAL ARTWORK'}
-                    </div>
-
-                    <div className="meter-group">
-                      <div className="meter-labels">
-                        <span>Similarity Score</span>
-                        <strong>
-                          {uploadResult.similarity_score !== null
-                            ? `${(uploadResult.similarity_score * 100).toFixed(1)}%`
-                            : '0.0%'}
-                        </strong>
-                      </div>
-                      <div className="meter-bar">
-                        <div
-                          className={`meter-fill ${uploadResult.is_flagged ? 'danger' : 'safe'}`}
-                          style={{ width: `${Math.min(100, (uploadResult.similarity_score || 0) * 100)}%` }}
-                        />
-                      </div>
-                    </div>
-
-                    {uploadResult.similar_to_title && (
-                      <p className="detail-text">
-                        Closest match in database: <strong>"{uploadResult.similar_to_title}"</strong>
-                      </p>
-                    )}
-                    <p className="sub-note">
-                      {uploadResult.is_flagged
-                        ? 'Flagged automatically because similarity exceeded 92%. Hidden from public marketplace.'
-                        : `Published to gallery under "${uploadResult.category}" category.`}
-                    </p>
-                  </div>
-                )}
+              <div className="tile-info">
+                <strong>{a.title}</strong>
+                <small>by {a.artist_name}</small>
               </div>
-            </div>
-          </div>
-        )}
-
-        {activeTab === 'fraud' && (
-          <div className="fade-in">
-            <div className="section-intro">
-              <h2>Real-Time Order Fraud Risk Analyzer</h2>
-              <p>Powered by Isolation Forest anomaly detection trained on behavioral e-commerce order telemetry.</p>
-            </div>
-
-            <div className="two-col">
-              <div className="panel-card">
-                <div className="preset-row">
-                  <button type="button" className="btn-safe-outline" onClick={() => loadSampleFraud('safe')}>
-                    ✅ Load Safe Buyer Profile
-                  </button>
-                  <button type="button" className="btn-danger-outline" onClick={() => loadSampleFraud('fraud')}>
-                    🚨 Load High-Risk Fraud Profile
-                  </button>
-                </div>
-
-                <form onSubmit={checkFraud} className="telemetry-form">
-                  <label className="input-group">
-                    <span>Account Age (Days)</span>
-                    <input
-                      type="number"
-                      value={fraudInput.account_age_days}
-                      onChange={(e) => setFraudInput({ ...fraudInput, account_age_days: Number(e.target.value) })}
-                    />
-                  </label>
-                  <label className="input-group">
-                    <span>Orders Placed Today</span>
-                    <input
-                      type="number"
-                      value={fraudInput.orders_per_day}
-                      onChange={(e) => setFraudInput({ ...fraudInput, orders_per_day: Number(e.target.value) })}
-                    />
-                  </label>
-                  <label className="input-group">
-                    <span>Avg Order Value (BDT)</span>
-                    <input
-                      type="number"
-                      value={fraudInput.avg_price_bdt}
-                      onChange={(e) => setFraudInput({ ...fraudInput, avg_price_bdt: Number(e.target.value) })}
-                    />
-                  </label>
-                  <label className="input-group">
-                    <span>Failed Payment Attempts</span>
-                    <input
-                      type="number"
-                      value={fraudInput.failed_payments}
-                      onChange={(e) => setFraudInput({ ...fraudInput, failed_payments: Number(e.target.value) })}
-                    />
-                  </label>
-                  <label className="input-group full-width">
-                    <span>Orders From Same Shipping Address</span>
-                    <input
-                      type="number"
-                      value={fraudInput.same_address_orders}
-                      onChange={(e) => setFraudInput({ ...fraudInput, same_address_orders: Number(e.target.value) })}
-                    />
-                  </label>
-
-                  <div className="card-footer full-width">
-                    <span className="hint-text">{token ? 'API Connected' : '⚠️ Login required to run check'}</span>
-                    <button type="submit" className="btn-primary" disabled={!token}>
-                      Evaluate Fraud Risk
-                    </button>
-                  </div>
-                </form>
-              </div>
-
-              <div className="panel-card result-panel">
-                <h3>Anomaly Detection Output</h3>
-                {!fraudResult ? (
-                  <div className="placeholder-box">
-                    Click one of the preset profiles above or enter custom values, then click <strong>Evaluate Fraud Risk</strong>.
-                  </div>
-                ) : (
-                  <div className="result-view">
-                    <div className={`alert-pill ${fraudResult.flagged ? 'danger' : 'safe'}`}>
-                      {fraudResult.flagged ? '🚨 FRAUD ALERT — TRANSACTION BLOCKED' : '✅ LEGITIMATE ORDER — APPROVED'}
-                    </div>
-
-                    <div className="meter-group">
-                      <div className="meter-labels">
-                        <span>Calculated Risk Score</span>
-                        <strong>{fraudResult.risk_score}%</strong>
-                      </div>
-                      <div className="meter-bar">
-                        <div
-                          className={`meter-fill ${fraudResult.flagged ? 'danger' : 'safe'}`}
-                          style={{ width: `${fraudResult.risk_score}%` }}
-                        />
-                      </div>
-                    </div>
-
-                    {fraudResult.reasons?.length > 0 ? (
-                      <div className="reasons-card">
-                        <strong>Triggered Risk Indicators:</strong>
-                        <ul>
-                          {fraudResult.reasons.map((r, i) => (
-                            <li key={i}>{r}</li>
-                          ))}
-                        </ul>
-                      </div>
-                    ) : (
-                      <p className="sub-note">All behavioral parameters match normal customer activity.</p>
-                    )}
-                  </div>
-                )}
-              </div>
-            </div>
-          </div>
-        )}
-
-        {activeTab === 'arch' && (
-          <div className="fade-in">
-            <div className="section-intro">
-              <h2>System Architecture & AI Pipelines</h2>
-              <p>How Art-Hub combines Django REST Framework, React, EfficientNet-B0, CLIP Vision-Language Models, and Isolation Forest.</p>
-            </div>
-
-            <div className="two-col">
-              <div className="panel-card">
-                <h3>1. Automated Artwork Medium Classification</h3>
-                <div className="flow-steps">
-                  <div className="step-item"><strong>Step 1:</strong> Transfer learning on EfficientNet-B0 (91.22% val accuracy)</div>
-                  <div className="step-item"><strong>Step 2:</strong> Image resized to 224×224 and normalized with ImageNet stats</div>
-                  <div className="step-item"><strong>Step 3:</strong> Softmax probabilities predicted across 5 art mediums</div>
-                  <div className="step-item"><strong>Step 4:</strong> Category auto-populated in UI & stored in database</div>
-                </div>
-              </div>
-
-              <div className="panel-card">
-                <h3>2. Visual Embedding & Copy Detection Pipeline</h3>
-                <div className="flow-steps">
-                  <div className="step-item"><strong>Step 1:</strong> Artist uploads artwork image via React UI</div>
-                  <div className="step-item"><strong>Step 2:</strong> CLIP ViT-B/32 extracts 512-D normalized vector</div>
-                  <div className="step-item"><strong>Step 3:</strong> Cosine similarity computed against all stored vectors</div>
-                  <div className="step-item"><strong>Step 4:</strong> Score ≥ 0.92 flags copy automatically</div>
-                </div>
-              </div>
-
-              <div className="panel-card">
-                <h3>3. Behavioral Fraud Detection Pipeline</h3>
-                <div className="flow-steps">
-                  <div className="step-item"><strong>Step 1:</strong> Offline training on synthetic order behavior dataset</div>
-                  <div className="step-item"><strong>Step 2:</strong> Isolation Forest isolates outlier order patterns</div>
-                  <div className="step-item"><strong>Step 3:</strong> Real-time REST endpoint scores checkout telemetry</div>
-                  <div className="step-item"><strong>Step 4:</strong> High-risk orders blocked with explainable reasons</div>
-                </div>
-              </div>
-            </div>
-          </div>
-        )}
+            </button>
+          ))}
+        </div>
       </main>
 
-      {showAuthModal && (
-        <div className="modal-backdrop" onClick={() => setShowAuthModal(false)}>
-          <div className="modal-card" onClick={(e) => e.stopPropagation()}>
-            <div className="modal-top">
-              <h3>{authMode === 'login' ? 'Welcome Back' : 'Create Art-Hub Account'}</h3>
-              <button className="btn-clear" onClick={() => setShowAuthModal(false)}>✕</button>
-            </div>
-            <form onSubmit={handleAuth} className="modal-form">
-              <input
-                placeholder="Username"
-                value={authForm.username}
-                onChange={(e) => setAuthForm({ ...authForm, username: e.target.value })}
-                required
-              />
-              <input
-                type="password"
-                placeholder="Password"
-                value={authForm.password}
-                onChange={(e) => setAuthForm({ ...authForm, password: e.target.value })}
-                required
-              />
-              {authMode === 'register' && (
-                <select value={authForm.role} onChange={(e) => setAuthForm({ ...authForm, role: e.target.value })}>
-                  <option value="artist">Artist (Can upload & scan art)</option>
-                  <option value="buyer">Buyer (Can browse & test fraud check)</option>
-                </select>
-              )}
-              <button type="submit" className="btn-primary full-width">
-                {authMode === 'login' ? 'Login' : 'Register Account'}
-              </button>
-            </form>
-            <p className="modal-switch" onClick={() => setAuthMode(authMode === 'login' ? 'register' : 'login')}>
-              {authMode === 'login' ? "Don't have an account? Sign Up" : 'Already have an account? Login'}
-            </p>
-          </div>
-        </div>
-      )}
+      <footer className="footer">Art-Hub · SE331 capstone prototype</footer>
 
-      {selectedArt && (
-        <div className="modal-backdrop" onClick={() => setSelectedArt(null)}>
-          <div className="modal-card art-modal" onClick={(e) => e.stopPropagation()}>
-            <img src={selectedArt.image} alt={selectedArt.title} className="modal-art-img" />
-            <div className="modal-art-body">
-              <div className="modal-top">
-                <h3>{selectedArt.title}</h3>
-                <button className="btn-clear" onClick={() => setSelectedArt(null)}>✕</button>
-              </div>
-              <p className="sub-note">Artist: <strong>{selectedArt.artist_name}</strong> · Category: {selectedArt.category}</p>
-              {selectedArt.description && <p className="detail-text">{selectedArt.description}</p>}
-              <div className="modal-actions">
-                <button
-                  className="btn-primary"
-                  onClick={() => {
-                    setSelectedArt(null);
-                    setActiveTab('fraud');
-                  }}
-                >
-                  Test Order Fraud Check →
-                </button>
-              </div>
-            </div>
-          </div>
-        </div>
+      {modal === 'detector' && (
+        <Modal onClose={closeModal} className="wide">
+          <ArtDetectorModal />
+        </Modal>
       )}
-    </div>
-  );
+      {modal === 'auth' && (
+        <Modal onClose={closeModal}>
+          <AuthForm onSuccess={handleAuth} />
+        </Modal>
+      )}
+      {modal === 'upload' && user && (
+        <Modal onClose={closeModal} className="wide">
+          <UploadForm user={user} onUploaded={loadArtworks} />
+        </Modal>
+      )}
+      {modal && modal.art && (
+        <Modal onClose={closeModal} className="detail">
+          <ArtDetail art={modal.art} />
+        </Modal>
+      )}
+    </>
+  )
 }
 
-export default App;
+export default App

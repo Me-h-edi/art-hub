@@ -1,4 +1,4 @@
-"""AI helpers for Art-Hub: CLIP embeddings & EfficientNet-B0 Artwork Classifier."""
+"""AI helpers for Art-Hub: CLIP embeddings, EfficientNet-B0 Classifier & AI Art Detector."""
 import json
 from pathlib import Path
 import numpy as np
@@ -6,7 +6,7 @@ import torch
 import torch.nn as nn
 from PIL import Image
 from torchvision import models, transforms
-from transformers import CLIPModel, CLIPProcessor
+from transformers import CLIPModel, CLIPProcessor, pipeline
 
 # ==========================================
 # 1. CLIP-based Embeddings & Similarity
@@ -41,10 +41,14 @@ def _normalize(t):
 
 
 def embed_image(file_or_path):
+    if hasattr(file_or_path, "seek"):
+        file_or_path.seek(0)
     model, processor = _load()
     image = Image.open(file_or_path).convert("RGB")
     with torch.no_grad():
         feats = _to_tensor(model.get_image_features(**processor(images=image, return_tensors="pt")))
+    if hasattr(file_or_path, "seek"):
+        file_or_path.seek(0)
     return _normalize(feats)[0].tolist()
 
 
@@ -123,3 +127,52 @@ def classify_artwork(file_or_path):
         "confidence": scores[labels[top_idx]],
         "scores": scores,
     }
+
+
+# ==========================================
+# 3. AI-Generated vs Human Art Detector
+# ==========================================
+_ai_detector = None
+
+
+def _load_ai_detector():
+    global _ai_detector
+    if _ai_detector is None:
+        _ai_detector = pipeline("image-classification", model="umm-maybe/AI-image-detector")
+    return _ai_detector
+
+
+def detect_ai_art(file_or_path):
+    """
+    Checks whether an artwork is AI-generated or Human-created.
+    Returns dict: {"is_ai": bool, "ai_confidence": float, "label": str}
+    """
+    try:
+        if hasattr(file_or_path, "seek"):
+            file_or_path.seek(0)
+
+        detector = _load_ai_detector()
+        image = Image.open(file_or_path).convert("RGB")
+        results = detector(image)
+
+        if hasattr(file_or_path, "seek"):
+            file_or_path.seek(0)
+
+        ai_score = 0.0
+        for res in results:
+            label = res["label"].lower()
+            if "artificial" in label or "ai" in label or "fake" in label:
+                ai_score = res["score"] * 100
+                break
+        else:
+            if results and ("human" in results[0]["label"].lower() or "real" in results[0]["label"].lower()):
+                ai_score = (1.0 - results[0]["score"]) * 100
+
+        is_ai = ai_score >= 65.0
+        return {
+            "is_ai": is_ai,
+            "ai_confidence": round(ai_score, 2),
+            "label": "AI-Generated" if is_ai else "Human / Original Art",
+        }
+    except Exception:
+        return {"is_ai": False, "ai_confidence": 0.0, "label": "Check Unavailable"}

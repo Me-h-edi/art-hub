@@ -5,7 +5,7 @@ from django.conf.urls.static import static
 from django.http import HttpResponse
 from rest_framework.routers import DefaultRouter
 
-from artworks.views import ArtworkViewSet
+from artworks.views import ArtworkViewSet, check_art_standalone
 from fraud_alert.views import FraudCheckView
 
 
@@ -26,6 +26,7 @@ urlpatterns = [
     path('admin/', admin.site.urls),
     path('api/auth/', include('accounts.urls')),
     path('api/fraud/check/', FraudCheckView.as_view()),
+    path('api/artworks/check/', check_art_standalone, name='check-art'),
     path('api/', include(router.urls)),
 ]
 

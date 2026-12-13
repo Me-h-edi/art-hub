@@ -16,6 +16,8 @@ class Artwork(models.Model):
     similar_to = models.ForeignKey('self', null=True, blank=True,
                                    on_delete=models.SET_NULL, related_name='possible_copies')
     is_flagged = models.BooleanField(default=False)
+    is_ai_generated = models.BooleanField(default=False)
+    ai_confidence = models.FloatField(default=0.0)
 
     def __str__(self):
         return self.title
