@@ -4,3 +4,4 @@ django-cors-headers==4.9.0
 gunicorn
 requests
 pillow
+numpy
