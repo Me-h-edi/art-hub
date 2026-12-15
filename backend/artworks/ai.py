@@ -124,10 +124,10 @@ def detect_ai_art(file_or_path):
     confidence = round((hf_score * 100.0) if is_ai else ((1.0 - hf_score) * 100.0), 2)
     confidence = max(0.0, min(100.0, confidence))
 
-  return {
-    "is_ai": is_ai,
-    "is_ai_generated": is_ai,
-    "ai_probability": round(hf_score, 4),
-    "ai_confidence": confidence,
-    "label": label,
-}
+    return {
+        "is_ai": is_ai,
+        "is_ai_generated": is_ai,
+        "ai_probability": round(hf_score, 4),
+        "ai_confidence": confidence,
+        "label": label,
+    }
