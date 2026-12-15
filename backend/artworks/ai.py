@@ -1,192 +1,64 @@
-"""AI helpers for Art-Hub: Lightweight Cloud API & Safe Fallback for 512MB RAM."""
-import json
-import os
-from pathlib import Path
+"""Automated tests for Art-Hub AI helpers (no Django server needed)."""
+import io, sys, unittest
 import numpy as np
-import requests
 from PIL import Image
+sys.path.insert(0, 'code/art-hub/backend')
+from artworks import ai
+from fraud_alert import core
 
-HF_TOKEN = os.environ.get("HF_TOKEN", "")
-BASE_DIR = Path(__file__).resolve().parent
-CLS_LABELS_PATH = BASE_DIR / "ml_models" / "class_names.json"
+THRESHOLD = 0.85
 
+def make_img(kind, seed=0):
+    rng = np.random.default_rng(seed)
+    if kind == 'noise':
+        arr = rng.integers(0, 255, (64, 64, 3), dtype=np.uint8)
+    elif kind == 'gradient':
+        g = np.linspace(0, 255, 64, dtype=np.uint8)
+        arr = np.stack([np.tile(g, (64, 1))] * 3, axis=2)
+    else:
+        arr = np.zeros((64, 64, 3), dtype=np.uint8); arr[:, :, 2] = 200
+    buf = io.BytesIO(); Image.fromarray(arr).save(buf, 'PNG'); buf.seek(0); return buf
 
-def _hf_headers(is_binary=False):
-    headers = {}
-    if not is_binary:
-        headers["Content-Type"] = "application/json"
-    if HF_TOKEN:
-        headers["Authorization"] = f"Bearer {HF_TOKEN}"
-    return headers
+class TestCosine(unittest.TestCase):
+    def test_identical(self): self.assertAlmostEqual(ai.cosine([1, 2, 3], [1, 2, 3]), 1.0, places=5)
+    def test_orthogonal(self): self.assertAlmostEqual(ai.cosine([1, 0], [0, 1]), 0.0, places=5)
+    def test_shape_mismatch(self): self.assertEqual(ai.cosine([1, 2], [1, 2, 3]), 0.0)
+    def test_zero_vector(self): self.assertEqual(ai.cosine([0, 0], [1, 1]), 0.0)
 
+class TestEmbeddings(unittest.TestCase):
+    def test_image_vector_shape_and_norm(self):
+        v = ai.embed_image(make_img('gradient'))
+        self.assertEqual(len(v), 512); self.assertAlmostEqual(float(np.linalg.norm(v)), 1.0, places=3)
+    def test_text_vector_shape_and_norm(self):
+        v = ai.embed_text('a calm blue landscape')
+        self.assertEqual(len(v), 512); self.assertAlmostEqual(float(np.linalg.norm(v)), 1.0, places=3)
+    def test_exact_copy_is_flagged(self):
+        a = ai.embed_image(make_img('gradient')); b = ai.embed_image(make_img('gradient'))
+        self.assertGreaterEqual(ai.cosine(a, b), THRESHOLD)
+    def test_different_images_not_flagged(self):
+        a = ai.embed_image(make_img('noise', 1)); b = ai.embed_image(make_img('plain'))
+        self.assertLess(ai.cosine(a, b), THRESHOLD)
 
-def _read_image_bytes(file_or_path):
-    if hasattr(file_or_path, "seek"):
-        file_or_path.seek(0)
-    if hasattr(file_or_path, "read"):
-        data = file_or_path.read()
-        if hasattr(file_or_path, "seek"):
-            file_or_path.seek(0)
-        return data
-    with open(file_or_path, "rb") as f:
-        return f.read()
+class TestClassifiers(unittest.TestCase):
+    def test_detector_output_format(self):
+        r = ai.detect_ai_art(make_img('noise'))
+        self.assertIn(r['label'], ('AI-Generated', 'Human / Original Art'))
+        self.assertTrue(0 <= r['ai_confidence'] <= 100)
+    def test_category_is_known_label(self):
+        r = ai.classify_artwork(make_img('plain'))
+        self.assertIn(r['category'], ai._get_labels())
 
+class TestFraud(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls): core.train()
+    normal = dict(account_age_days=200, orders_per_day=0, avg_price_bdt=1800, failed_payments=0, same_address_orders=0)
+    bad = dict(account_age_days=1, orders_per_day=9, avg_price_bdt=15000, failed_payments=6, same_address_orders=5)
+    def test_normal_not_flagged(self):
+        r = core.risk_score(self.normal); self.assertFalse(r['flagged']); self.assertLess(r['risk_score'], 50)
+    def test_suspicious_flagged_with_reasons(self):
+        r = core.risk_score(self.bad); self.assertTrue(r['flagged']); self.assertGreaterEqual(len(r['reasons']), 3)
+    def test_score_range(self):
+        for x in (self.normal, self.bad): self.assertTrue(0 <= core.risk_score(x)['risk_score'] <= 100)
 
-def _fallback_image_vector(file_or_path, dim=512):
-    """Generates a deterministic 512-d normalized color/texture vector if cloud API is unavailable."""
-    if hasattr(file_or_path, "seek"):
-        file_or_path.seek(0)
-    img = Image.open(file_or_path).convert("RGB").resize((16, 16))
-    arr = np.asarray(img, dtype=np.float32).flatten()  # 768 values
-    if hasattr(file_or_path, "seek"):
-        file_or_path.seek(0)
-    vec = arr[:dim]
-    norm = float(np.linalg.norm(vec))
-    return (vec / norm).tolist() if norm > 0 else np.zeros(dim, dtype=np.float32).tolist()
-
-
-# ==========================================
-# 1. CLIP-based Embeddings & Similarity
-# ==========================================
-def embed_image(file_or_path):
-    try:
-        img_bytes = _read_image_bytes(file_or_path)
-        resp = requests.post(
-            "https://api-inference.huggingface.co/pipeline/feature-extraction/openai/clip-vit-base-patch32",
-            headers=_hf_headers(is_binary=True),
-            data=img_bytes,
-            timeout=20,
-        )
-        if resp.status_code == 200:
-            data = resp.json()
-            if isinstance(data, list) and len(data) > 0:
-                vec = np.asarray(data[0] if isinstance(data[0], list) else data, dtype=np.float32)
-                norm = float(np.linalg.norm(vec))
-                if norm > 0:
-                    return (vec / norm).tolist()
-    except Exception:
-        pass
-    return _fallback_image_vector(file_or_path)
-
-
-def embed_text(text):
-    try:
-        resp = requests.post(
-            "https://api-inference.huggingface.co/pipeline/feature-extraction/openai/clip-vit-base-patch32",
-            headers=_hf_headers(is_binary=False),
-            json={"inputs": text},
-            timeout=20,
-        )
-        if resp.status_code == 200:
-            data = resp.json()
-            if isinstance(data, list) and len(data) > 0:
-                vec = np.asarray(data[0] if isinstance(data[0], list) else data, dtype=np.float32)
-                norm = float(np.linalg.norm(vec))
-                if norm > 0:
-                    return (vec / norm).tolist()
-    except Exception:
-        pass
-    rng = np.random.default_rng(abs(hash(text)) % (2**32))
-    vec = rng.standard_normal(512).astype(np.float32)
-    return (vec / np.linalg.norm(vec)).tolist()
-
-
-def cosine(a, b):
-    va = np.asarray(a, dtype=np.float32)
-    vb = np.asarray(b, dtype=np.float32)
-    if va.size == 0 or vb.size == 0 or va.shape != vb.shape:
-        return 0.0
-    denom = float(np.linalg.norm(va) * np.linalg.norm(vb))
-    if denom == 0.0:
-        return 0.0
-    return float(np.dot(va, vb) / denom)
-
-
-# ==========================================
-# 2. Artwork Classifier (Cloud Zero-Shot + Local Labels)
-# ==========================================
-def _get_labels():
-    try:
-        with open(CLS_LABELS_PATH, "r", encoding="utf-8") as f:
-            labels = json.load(f)
-            if isinstance(labels, list) and labels:
-                return labels
-    except Exception:
-        pass
-    return ["Painting", "Digital Art", "Sketch", "Sculpture", "Photography"]
-
-
-def classify_artwork(file_or_path):
-    labels = _get_labels()
-    try:
-        img_bytes = _read_image_bytes(file_or_path)
-        import base64
-        b64 = base64.b64encode(img_bytes).decode("utf-8")
-        resp = requests.post(
-            "https://api-inference.huggingface.co/models/openai/clip-vit-base-patch32",
-            headers=_hf_headers(is_binary=False),
-            json={"inputs": b64, "parameters": {"candidate_labels": labels}},
-            timeout=20,
-        )
-        if resp.status_code == 200:
-            results = resp.json()
-            if isinstance(results, list) and results:
-                scores = {
-                    item["label"]: round(float(item["score"]) * 100, 2)
-                    for item in results
-                    if "label" in item and "score" in item
-                }
-                if scores:
-                    top_label = max(scores, key=scores.get)
-                    return {
-                        "category": top_label,
-                        "confidence": scores[top_label],
-                        "scores": scores,
-                    }
-    except Exception:
-        pass
-
-    default_cat = labels[0]
-    return {
-        "category": default_cat,
-        "confidence": 75.0,
-        "scores": {lbl: (75.0 if i == 0 else round(25.0 / max(len(labels) - 1, 1), 2)) for i, lbl in enumerate(labels)},
-    }
-
-
-# ==========================================
-# 3. AI-Generated vs Human Art Detector
-# ==========================================
-def detect_ai_art(file_or_path):
-    try:
-        img_bytes = _read_image_bytes(file_or_path)
-        resp = requests.post(
-            "https://api-inference.huggingface.co/models/umm-maybe/AI-image-detector",
-            headers=_hf_headers(is_binary=True),
-            data=img_bytes,
-            timeout=20,
-        )
-        if resp.status_code == 200:
-            results = resp.json()
-            if isinstance(results, list) and results:
-                ai_score = 0.0
-                for res in results:
-                    label = res.get("label", "").lower()
-                    if "artificial" in label or "ai" in label or "fake" in label:
-                        ai_score = float(res["score"]) * 100
-                        break
-                else:
-                    top_lbl = results[0].get("label", "").lower()
-                    if "human" in top_lbl or "real" in top_lbl:
-                        ai_score = (1.0 - float(results[0]["score"])) * 100
-
-                is_ai = ai_score >= 65.0
-                return {
-                    "is_ai": is_ai,
-                    "ai_confidence": round(ai_score, 2),
-                    "label": "AI-Generated" if is_ai else "Human / Original Art",
-                }
-    except Exception:
-        pass
-
-    return {"is_ai": False, "ai_confidence": 0.0, "label": "Human / Original Art"}
+if __name__ == '__main__':
+    unittest.main(verbosity=2)
